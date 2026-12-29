@@ -1,0 +1,81 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+LABEL clamp.image="vm"
+
+ARG EXTRA_PACKAGES=""
+RUN dnf -y upgrade --refresh \
+ && dnf -y install openssh-server shadow-utils sudo git curl bubblewrap socat \
+      wget vim nano htop ${EXTRA_PACKAGES} \
+ && dnf clean all
+
+# In the running VM dnf may use one fixed host only, because mirrors cannot be allowlisted.
+# Fedora 45 ships its repo files in /usr/share/dnf5/repos.d. dnf reads /etc/yum.repos.d first
+# and uses the first definition of a repo, so edited copies there replace the shipped ones.
+RUN set -e; src=/usr/share/dnf5/repos.d; dst=/etc/yum.repos.d; \
+    base=https://dl.fedoraproject.org/pub/fedora/linux; \
+    mkdir -p "$dst"; \
+    for name in fedora fedora-updates fedora-cisco-openh264; do \
+      if [ -f "$src/$name.repo" ]; then cp "$src/$name.repo" "$dst/$name.repo"; fi; \
+    done; \
+    pin() { \
+      file="$dst/$1"; \
+      grep -q "^\[$2\]\$" "$file" || { echo "unexpected repo file: $file"; exit 1; }; \
+      sed -i -e "/^\[$2\]\$/,/^\[/{/^\(metalink\|mirrorlist\|baseurl\)=/d}" \
+             -e "/^\[$2\]\$/a baseurl=$3" "$file"; \
+      section="$(sed -n "/^\[$2\]\$/,/^\[/p" "$file")"; \
+      for line in "baseurl=$3" "enabled=1" "gpgcheck=1"; do \
+        printf '%s\n' "$section" | grep -qxF "$line" || { echo "$file: missing $line"; exit 1; }; \
+      done; \
+    }; \
+    pin fedora.repo fedora "$base/releases/\$releasever/Everything/\$basearch/os/"; \
+    pin fedora-updates.repo updates "$base/updates/\$releasever/Everything/\$basearch/"; \
+    if [ -f "$dst/fedora-cisco-openh264.repo" ]; then \
+      sed -i 's|^enabled=1|enabled=0|' "$dst/fedora-cisco-openh264.repo"; \
+    fi; \
+    dnf -y makecache --refresh; dnf clean all
+
+ARG DEV_USER
+ARG DEV_UID
+ARG OPS_USER
+ARG OPS_UID
+# useradd leaves the password locked, which is what DEV_USER keeps.
+RUN groupadd -g "${DEV_UID}" "${DEV_USER}" \
+ && useradd -m -u "${DEV_UID}" -g "${DEV_UID}" -s /bin/bash "${DEV_USER}" \
+ && groupadd -g "${OPS_UID}" "${OPS_USER}" \
+ && useradd -m -u "${OPS_UID}" -g "${OPS_UID}" -G wheel -s /bin/bash "${OPS_USER}" \
+ && chmod 700 "/home/${DEV_USER}" "/home/${OPS_USER}"
+RUN --mount=type=secret,id=ops_hash \
+    test -s /run/secrets/ops_hash \
+ && usermod -p "$(cat /run/secrets/ops_hash)" "${OPS_USER}"
+# Ask for the password on every sudo call.
+RUN echo 'Defaults timestamp_timeout=0' > /etc/sudoers.d/clamp \
+ && chmod 440 /etc/sudoers.d/clamp && visudo -c
+
+COPY authorized_keys /tmp/authorized_keys
+RUN for user in "${DEV_USER}" "${OPS_USER}"; do \
+      install -d -o "$user" -g "$user" -m 700 "/home/$user/.ssh" \
+      && install -o "$user" -g "$user" -m 600 /tmp/authorized_keys "/home/$user/.ssh/authorized_keys" || exit 1; \
+    done && rm /tmp/authorized_keys
+COPY sshd.conf /etc/ssh/sshd_config.d/00-clamp.conf
+RUN echo "AllowUsers ${DEV_USER} ${OPS_USER}" >> /etc/ssh/sshd_config.d/00-clamp.conf \
+ && chmod 600 /etc/ssh/sshd_config.d/00-clamp.conf \
+ && ssh-keygen -A && sshd -t && rm -f /etc/ssh/ssh_host_*
+
+# The Claude Code sandbox keeps .git/config read-only, so the identity is system-wide.
+RUN git config --system user.name "AI Agent" && git config --system user.email "agent@localhost"
+
+ARG CLAUDE_CHANNEL
+ARG CLAUDE_MIN_VERSION
+USER ${DEV_USER}
+RUN export HOME="/home/${DEV_USER}" && cd "$HOME" \
+ && curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
+ && bash /tmp/claude-install.sh "${CLAUDE_CHANNEL}" && rm /tmp/claude-install.sh \
+ && version="$("$HOME/.local/bin/claude" --version | cut -d ' ' -f 1)" \
+ && echo "Claude Code ${version}, minimum ${CLAUDE_MIN_VERSION}" \
+ && test "$(printf '%s\n' "${CLAUDE_MIN_VERSION}" "${version}" | sort -V | head -n 1)" = "${CLAUDE_MIN_VERSION}"
+USER root
+
+COPY entrypoint.sh /usr/local/sbin/clamp-entrypoint
+RUN chmod 755 /usr/local/sbin/clamp-entrypoint
+EXPOSE 22
+ENTRYPOINT ["/bin/bash", "/usr/local/sbin/clamp-entrypoint"]
