@@ -2,7 +2,7 @@
 
 Clamp gives each project's AI coding agent its own microVM on a Fedora workstation. The agent works freely inside. Its only network exit is an allowlist proxy, and its commits reach your repository only after you review and merge them.
 
-The kit is a small set of Bash scripts and container files built on rootless Podman, krun and Squid, currently set up for [Claude Code](https://code.claude.com/docs).
+The kit is a small set of Bash scripts and container files built on rootless Podman, krun and Squid, currently set up for Claude Code.
 
 **Installation: [INSTALL.md](INSTALL.md)**
 

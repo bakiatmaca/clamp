@@ -25,6 +25,7 @@ mkdir -p /etc/claude-code
 cat > /etc/claude-code/managed-settings.json << JSON
 {
   "allowManagedHooksOnly": true,
+  "disableClaudeAiConnectors": true,
   "autoUpdatesChannel": "$channel",
   "minimumVersion": "$min_version",
   "requiredMinimumVersion": "$min_version",
