@@ -23,6 +23,8 @@ trap cleanup EXIT
 show() {
   local home
   for home in "$HOME" "$(realpath -m -- "$HOME")"; do
+    # The "~" is printed for the reader, it is not meant to expand.
+    # shellcheck disable=SC2088
     case "$1" in "$home"/*) printf '~/%s' "${1#"$home"/}"; return ;; esac
   done
   printf '%s' "$1"
@@ -44,9 +46,13 @@ done
 
 # ----------------------------- load and validate settings -----------------------------
 source "$SELF_DIR/config.sh"
+# The outer bridge is turned on per project (S16), never for all projects at once.
+SHARED_OUTER_BRIDGE_ENABLED="$OUTER_BRIDGE_ENABLED"
 PROJECT="${1:-$DEFAULT_PROJECT}"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] || die "invalid project name: '$PROJECT'"
 [ -f "$SELF_DIR/projects/$PROJECT.sh" ] || die "missing file: projects/$PROJECT.sh"
+# The project file is chosen at run time, so shellcheck cannot follow it.
+# shellcheck source=/dev/null
 source "$SELF_DIR/projects/$PROJECT.sh"
 source "$SELF_DIR/lib/git-check.sh"
 
@@ -94,6 +100,28 @@ for port in "$SSH_PORT" ${FORWARD_PORTS[@]+"${FORWARD_PORTS[@]}"}; do
     problem "port must be between 1024 and 65535: '$port'"
   fi
 done
+need '^(yes|no)$' "$OUTER_BRIDGE_ENABLED" OUTER_BRIDGE_ENABLED
+[ "$SHARED_OUTER_BRIDGE_ENABLED" = no ] || problem "OUTER_BRIDGE_ENABLED must stay \"no\" in config.sh, turn it on in projects/$PROJECT.sh"
+if [ "$OUTER_BRIDGE_ENABLED" = yes ]; then
+  # No leading zeros: other tools may read them as octal.
+  ip_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])'
+  if ! [[ "$OUTER_BRIDGE_TARGET_IP" =~ ^$ip_octet\.$ip_octet\.$ip_octet\.$ip_octet$ ]]; then
+    problem "OUTER_BRIDGE_TARGET_IP must be an IPv4 address: '$OUTER_BRIDGE_TARGET_IP'"
+  else
+    # 169.254.0.0/16: rootless Podman with pasta maps 169.254.1.2 to the host.
+    case "$OUTER_BRIDGE_TARGET_IP" in
+      0.*|127.*|169.254.*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*|"$SUBNET_PREFIX".*)
+        problem "OUTER_BRIDGE_TARGET_IP must not be a loopback, link-local, multicast, reserved or project subnet address: '$OUTER_BRIDGE_TARGET_IP'" ;;
+    esac
+  fi
+  if ! [[ "$OUTER_BRIDGE_TARGET_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$OUTER_BRIDGE_TARGET_PORT" -gt 65535 ]; then
+    problem "OUTER_BRIDGE_TARGET_PORT must be between 1 and 65535: '$OUTER_BRIDGE_TARGET_PORT'"
+  fi
+  if ! [[ "$OUTER_BRIDGE_LISTEN_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || [ "$OUTER_BRIDGE_LISTEN_PORT" -gt 65535 ] ||
+     [ "$OUTER_BRIDGE_LISTEN_PORT" -lt 1024 ]; then
+    problem "OUTER_BRIDGE_LISTEN_PORT must be between 1024 and 65535: '$OUTER_BRIDGE_LISTEN_PORT'"
+  fi
+fi
 for package in ${EXTRA_PACKAGES[@]+"${EXTRA_PACKAGES[@]}"}; do need '^[A-Za-z0-9][A-Za-z0-9._+-]*$' "$package" EXTRA_PACKAGES; done
 for domain in "${BASE_DOMAINS[@]}" ${EXTRA_DOMAINS[@]+"${EXTRA_DOMAINS[@]}"}; do
   need "$HOST_NAME" "$domain" "allowlist entry"
@@ -101,10 +129,18 @@ for domain in "${BASE_DOMAINS[@]}" ${EXTRA_DOMAINS[@]+"${EXTRA_DOMAINS[@]}"}; do
 done
 
 # Two projects must not share a port or a subnet.
+# ports_of FILE - prints SSH_PORT and SUBNET_PREFIX of another project file.
+# Call it in a subshell, so the other file cannot change the values of this project.
+ports_of() {
+  local SSH_PORT="" SUBNET_PREFIX=""
+  # shellcheck source=/dev/null
+  source "$1"
+  echo "$SSH_PORT $SUBNET_PREFIX"
+}
 for file in "$SELF_DIR"/projects/*.sh; do
   other=$(basename "$file" .sh)
   if [ "$other" = "$PROJECT" ]; then continue; fi
-  values=$(SSH_PORT="" SUBNET_PREFIX=""; source "$file"; echo "$SSH_PORT $SUBNET_PREFIX")
+  values=$(ports_of "$file")
   if [ "${values% *}" = "$SSH_PORT" ];      then problem "SSH_PORT $SSH_PORT is also used by project $other"; fi
   if [ "${values#* }" = "$SUBNET_PREFIX" ]; then problem "SUBNET_PREFIX $SUBNET_PREFIX is also used by project $other"; fi
 done
@@ -117,6 +153,8 @@ for image in "$VM_IMAGE" "$PROXY_IMAGE"; do
 done
 
 VM_NAME="$NAME_PREFIX-$PROJECT-vm"
+# Used through ${!name} when the run file is written.
+# shellcheck disable=SC2034
 PROXY_NAME="$NAME_PREFIX-$PROJECT-proxy"
 if ! { podman container exists "$VM_NAME" &&
        [ "$(podman container inspect --format '{{.State.Running}}' "$VM_NAME")" = true ]; }; then
@@ -188,15 +226,21 @@ fi
 # ----------------------------- run file -----------------------------
 info "Writing the run file"
 join() { local IFS=,; echo "${*:--}"; }
-SANDBOX_DOMAINS=$(join ${EXTRA_DOMAINS[@]+"${EXTRA_DOMAINS[@]}"})
-FORWARD_LIST="-"
-if [ "$ALLOW_PORT_FORWARDING" = yes ]; then FORWARD_LIST=$(join ${FORWARD_PORTS[@]+"${FORWARD_PORTS[@]}"}); fi
-VM_HOSTNAME="${PROJECT//_/-}"
-VM_HOSTNAME="${VM_HOSTNAME%-}"
-PROXY_IP="$SUBNET_PREFIX.2"
-PROXY_URL="http://$PROXY_IP:3128"
-NET_INTERNAL="$NAME_PREFIX-$PROJECT-internal"
-NET_EGRESS="$NAME_PREFIX-$PROJECT-egress"
+# These values are used through ${!name} when the run file is written.
+# shellcheck disable=SC2034
+{
+  SANDBOX_DOMAINS=$(join ${EXTRA_DOMAINS[@]+"${EXTRA_DOMAINS[@]}"})
+  FORWARD_LIST="-"
+  if [ "$ALLOW_PORT_FORWARDING" = yes ]; then FORWARD_LIST=$(join ${FORWARD_PORTS[@]+"${FORWARD_PORTS[@]}"}); fi
+  VM_HOSTNAME="${PROJECT//_/-}"
+  VM_HOSTNAME="${VM_HOSTNAME%-}"
+  PROXY_IP="$SUBNET_PREFIX.2"
+  PROXY_URL="http://$PROXY_IP:3128"
+  NET_INTERNAL="$NAME_PREFIX-$PROJECT-internal"
+  NET_EGRESS="$NAME_PREFIX-$PROJECT-egress"
+  OUTER_BRIDGE_NAME="$NAME_PREFIX-$PROJECT-outer-bridge"
+  OUTER_BRIDGE_IP="$SUBNET_PREFIX.50"
+}
 
 mkdir -p "$PROXY_CONF_DIR"
 chmod 755 "$PROXY_CONF_DIR"
@@ -205,6 +249,8 @@ install -m 644 "$WORK/allowed-domains.txt" "$PROXY_CONF_DIR/allowed-domains.txt"
 
 # emit_path NAME - writes a path variable, relative to $HOME when possible.
 emit_path() {
+  # "$HOME" is written as text, the run file expands it.
+  # shellcheck disable=SC2016
   case "${!1}" in
     "$HOME"/*) printf '%s="$HOME/%s"\n' "$1" "${!1#"$HOME"/}" ;;
     *)         printf '%s=%q\n' "$1" "${!1}" ;;
@@ -215,24 +261,32 @@ emit_path() {
   for name in PROJECT GIT_REMOTE VM_IMAGE PROXY_IMAGE \
               VM_NAME PROXY_NAME VM_HOSTNAME NET_INTERNAL NET_EGRESS SUBNET_PREFIX PROXY_IP PROXY_URL \
               SSH_PORT VM_RAM_MIB VM_CPUS VM_WORKDIR DEV_USER DEV_UID OPS_USER \
-              CLAUDE_CHANNEL CLAUDE_MIN_VERSION SANDBOX_DOMAINS FORWARD_LIST; do
+              CLAUDE_CHANNEL CLAUDE_MIN_VERSION SANDBOX_DOMAINS FORWARD_LIST \
+              OUTER_BRIDGE_ENABLED OUTER_BRIDGE_NAME OUTER_BRIDGE_IP \
+              OUTER_BRIDGE_TARGET_IP OUTER_BRIDGE_TARGET_PORT OUTER_BRIDGE_LISTEN_PORT; do
     printf '%s=%q\n' "$name" "${!name}"
   done
 } > "$WORK/values"
-# Identifies the settings the containers depend on. Host git settings are not among them.
-CONFIG_ID=$(grep -vE '^(GIT_REMOTE|MAIN_REPO)=' "$WORK/values" | cat - "$WORK/allowed-domains.txt" | sha256sum | cut -c 1-16)
+# The outer bridge holds no state and is recreated when this changes, so it has its own ID.
+OUTER_BRIDGE_ID=$(grep -E '^OUTER_BRIDGE_[A-Z_]+=' "$WORK/values" | sha256sum | cut -c 1-16)
+# Identifies the settings the VM and the proxy depend on. Host git settings are not among them,
+# and outer bridge settings must not mark the VM as outdated.
+CONFIG_ID=$(grep -vE '^(GIT_REMOTE|MAIN_REPO|OUTER_BRIDGE_[A-Z_]+)=' "$WORK/values" | cat - "$WORK/allowed-domains.txt" | sha256sum | cut -c 1-16)
 {
   echo '#!/usr/bin/env bash'
   echo "# Generated by build.sh for project $PROJECT. Do not edit, change config.sh or projects/$PROJECT.sh."
-  echo "# Usage, from the kit directory: bash $RUN_REL [start|stop|remove|status]"
+  echo "# Usage, from the kit directory: bash $RUN_REL [start|stop|remove [--yes]|status]"
   echo 'set -euo pipefail'
   echo
   echo '# The kit is found through the location of this file, two levels up.'
+  # Written as text, the run file expands it.
+  # shellcheck disable=SC2016
   echo 'KIT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)'
   echo "PROXY_CONF_DIR=\"\$KIT_DIR/$OUT_REL/proxy\""
   echo "STEPS_FILE=\"\$KIT_DIR/$STEPS_REL\""
   cat "$WORK/values"
   echo "CONFIG_ID=$CONFIG_ID"
+  echo "OUTER_BRIDGE_ID=$OUTER_BRIDGE_ID"
   echo
   cat "$SELF_DIR/lib/git-check.sh"
   echo
@@ -240,7 +294,7 @@ CONFIG_ID=$(grep -vE '^(GIT_REMOTE|MAIN_REPO)=' "$WORK/values" | cat - "$WORK/al
 } > "$WORK/run.sh"
 bash -n "$WORK/run.sh" || die "the generated run file is not valid"
 install -m 600 "$WORK/run.sh" "$RUN_FILE"
-echo "$(show "$RUN_FILE")"
+show "$RUN_FILE"; echo
 
 # ----------------------------- next steps -----------------------------
 check_git_setup
@@ -372,12 +426,74 @@ bash $RUN_REL stop
 E) After a new image or changed settings: recreate the containers of every project.
    An existing VM keeps its old image until then. Do step D first.
    This deletes the Claude login and everything changed inside the VM, not the project files.
+   remove lists the objects and asks first, answer y. In a script use: remove --yes
    The last command removes the old SSH host key, a new one is created.
 
 cd $KIT_SHOWN
 bash $RUN_REL remove
 bash $RUN_REL
 ssh-keygen -R '[127.0.0.1]:$SSH_PORT'
+TXT
+}
+
+# Clamp cannot check these steps, so they are not counted in PART 1.
+# Clamp never creates the key, writes SSH settings or connects to the target: the human does.
+write_outer_bridge() {
+  cat << TXT
+
+RISK: while the outer bridge is on, the agent can reach $OUTER_BRIDGE_TARGET_IP:$OUTER_BRIDGE_TARGET_PORT
+and, through that machine, anything it reaches: the Internet, this host and your network,
+for example with SSH tunnels or by copying files. The isolation of project $PROJECT is then
+only as strong as that machine. You are responsible for it. Use a dedicated, disposable
+machine and store no credentials on it.
+
+1) In the VM, as $DEV_USER, in your own SSH session: create a key only for the outer bridge.
+
+ssh -p $SSH_PORT $DEV_USER@127.0.0.1
+ssh-keygen -t ed25519 -f ~/.ssh/outer_bridge_ed25519 -C outer-bridge-$PROJECT
+
+2) In the VM: add this block to ~/.ssh/config. Replace <user> with the user on your machine.
+
+Host outer-bridge
+  HostName $OUTER_BRIDGE_IP
+  Port $OUTER_BRIDGE_LISTEN_PORT
+  User <user>
+  IdentityFile ~/.ssh/outer_bridge_ed25519
+  IdentitiesOnly yes
+
+3) Copy the public key to your machine: append the output of this command, run in the VM,
+   to ~/.ssh/authorized_keys of <user> on $OUTER_BRIDGE_TARGET_IP.
+
+cat ~/.ssh/outer_bridge_ed25519.pub
+
+4) First connection, by you, in the VM. Compare the fingerprint SSH shows with the one
+   printed on your machine by the second command. Answer yes only if they match.
+   This stores the host key in ~/.ssh/known_hosts of the VM.
+
+ssh outer-bridge true
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub     # on your machine
+
+5) In the VM: let Claude Code's sandbox read the SSH files. Add this to ~/.claude/settings.json
+   (merge it by hand if the file already has a "sandbox" entry):
+
+{
+  "sandbox": {
+    "filesystem": {
+      "allowRead": ["~/.ssh/config", "~/.ssh/outer_bridge_ed25519", "~/.ssh/known_hosts"]
+    }
+  }
+}
+
+6) Harden your machine. Clamp cannot check it.
+   - In its sshd settings: AllowTcpForwarding no, PermitTunnel no.
+   - No credentials, tokens or keys to other systems on it.
+   - Take a snapshot, if it is a VM, and restore it after use.
+
+7) After "bash $RUN_REL remove" the key in the VM is gone. Repeat steps 1 to 5, and remove
+   the old public key from your machine.
+
+To turn the outer bridge off: set OUTER_BRIDGE_ENABLED="no" in projects/$PROJECT.sh, run
+"bash build.sh --generate-only $PROJECT", then "bash $RUN_REL". The bridge is then removed.
 TXT
 }
 
@@ -399,6 +515,11 @@ write_setup > "$WORK/setup"
   echo
   echo "=== PART 2: DAILY USE ==="
   write_daily
+  if [ "$OUTER_BRIDGE_ENABLED" = yes ]; then
+    echo
+    echo "=== PART 3: OUTER BRIDGE (on, your responsibility) ==="
+    write_outer_bridge
+  fi
 } > "$STEPS_FILE"
 
 info "Done"
@@ -420,4 +541,7 @@ else
   echo "  Daily use is described in:"
 fi
 echo "    $(show "$STEPS_FILE")"
+if [ "$OUTER_BRIDGE_ENABLED" = yes ]; then
+  echo "  OUTER BRIDGE ON: the VM can reach $OUTER_BRIDGE_TARGET_IP:$OUTER_BRIDGE_TARGET_PORT, see PART 3."
+fi
 echo "$LINE"

@@ -29,6 +29,7 @@ Clamp balances security with daily use. It covers the obvious, likely risks with
 - **No direct route out:** the VM cannot reach the internet, your LAN or services on your host.
 - **Allowlist proxy per project:** only the hosts you list are reachable, which narrows the paths for leaking code or tokens. TLS is not intercepted.
 - **SSH on localhost only:** key login, with port forwarding off by default.
+- **Optional outer bridge, off by default:** lets the VM reach one port, normally SSH, on a machine you manage, for example a test VM. You create the key and the SSH settings yourself. While it is on, that machine is part of your isolation, see [Known limits](#known-limits).
 
 **Code**
 
@@ -72,6 +73,7 @@ Every project has its own VM, proxy, networks, SSH port and allowlist. The two c
 - **A VM escape is unlikely, not impossible.** It would give an attacker your user's rights.
 - **The agent can alter its own Claude Code installation,** because it updates itself. A compromised agent could then read the login token. The VM and the proxy still apply.
 - **Stopping the VM is abrupt.** krun does not forward the stop signal ([crun #2158](https://github.com/containers/crun/issues/2158)), so finish running work first.
+- **The outer bridge is an exit you own.** While it is on, the agent can use the target machine to reach anything that machine reaches: the Internet, your host and your LAN, for example with SSH tunnels. Clamp refuses loopback, link-local and the host's own addresses as target, but cannot check the machine itself. Use a dedicated, disposable machine with SSH forwarding off and no stored credentials. Do not share one target between projects: it would connect their VMs.
 - **Builds are not reproducible.** Each one downloads the current Fedora packages and runs the official Claude Code installer, trusted over HTTPS without a separate signature check.
 
 ## Requirements

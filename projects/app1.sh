@@ -13,3 +13,5 @@ EXTRA_DOMAINS=()
 # Any value from config.sh marked "run" can be overridden here, for example:
 # VM_RAM_MIB=4096
 # ALLOW_PORT_FORWARDING="yes"
+# OUTER_BRIDGE_ENABLED="yes"
+# OUTER_BRIDGE_TARGET_IP="192.168.122.50"

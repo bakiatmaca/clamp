@@ -1,7 +1,8 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 LABEL clamp.image="proxy"
-RUN dnf -y upgrade --refresh && dnf -y install squid && dnf clean all
+# socat is used only by the optional outer bridge container, which overrides the entrypoint.
+RUN dnf -y upgrade --refresh && dnf -y install squid socat && dnf clean all
 COPY squid.conf /etc/squid/squid.conf
 # The real list is mounted over this directory at run time.
 RUN mkdir -p /etc/squid/agent && echo "invalid.invalid" > /etc/squid/agent/allowed-domains.txt \

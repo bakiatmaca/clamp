@@ -136,6 +136,8 @@ echo "test directory: $WORK"
 info "Applying the guard inside the temporary HOME"
 # The missing closing bracket is intentional: git aborts when it reads this file.
 echo '[git is blocked in agent-workspaces' > "$HOME/.gitconfig-agent-block"
+# git expands the "~" itself. Keep it, a full path can miss a symlinked home.
+# shellcheck disable=SC2088
 git config --global includeIf."gitdir:~/agent-workspaces/".path "~/.gitconfig-agent-block" || die "git config failed"
 git config --global remote.$REMOTE.uploadpack "GIT_CONFIG_GLOBAL=/dev/null git-upload-pack"     || die "git config failed"
 git config --global remote.$REMOTE.tagOpt --no-tags                                             || die "git config failed"

@@ -1,6 +1,9 @@
+# shellcheck shell=bash
 # Read-only check of the host git setup. Never runs git inside the agent clone.
 # Needs WORKSPACES_DIR, MAIN_REPO, CLONE_DIR and GIT_REMOTE.
 # Sets PATH_OK, GUARD_OK, MAIN_OK, CLONE_OK, REMOTE_OK and the list GIT_PROBLEMS.
+# build.sh reads the *_OK flags, so shellcheck sees them as unused here.
+# shellcheck disable=SC2034
 check_git_setup() {
   local block="$HOME/.gitconfig-agent-block" first="" key value include="" below="${WORKSPACES_DIR#"$HOME"}" real
   PATH_OK=1; GUARD_OK=1; MAIN_OK=1; CLONE_OK=1; REMOTE_OK=1

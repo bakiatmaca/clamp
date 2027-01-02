@@ -64,6 +64,8 @@ report() {
   esac
 }
 
+# Called through trap.
+# shellcheck disable=SC2329
 cleanup() {
   local status=$? name pid
   trap - EXIT
@@ -333,6 +335,8 @@ check_blocked() {
 check_proxy() {
   local id="$1" want="$2" label="$3" got
   got=$(value "$WORK/isolated.log" "$id")
+  # $want is a glob on purpose, for example '403/*'.
+  # shellcheck disable=SC2254
   case "$got" in
     $want) report PASS "$label (connect/http = $got)" ;;
     *)     report FAIL "$label (connect/http = $got, plain container = $(value "$WORK/plain.log" "$id"))" ;;
@@ -341,6 +345,8 @@ check_proxy() {
 
 run_tests() {
   local ipv6_flag=() i ok kernel listeners port_published=1
+  # The commas belong to the keep-id value, they do not separate elements.
+  # shellcheck disable=SC2054
   local vm_args=(
     --runtime=krun
     --annotation "krun.cpus=$VM_CPUS"

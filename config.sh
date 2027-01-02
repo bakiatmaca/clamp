@@ -50,6 +50,15 @@ VM_CPUS=4
 ALLOW_PORT_FORWARDING="no"
 FORWARD_PORTS=(3000 5173 8080)
 
+# Outer bridge, off by default. When "yes", the VM can reach one TCP port, normally SSH, on a
+# machine you manage, through <SUBNET_PREFIX>.50:OUTER_BRIDGE_LISTEN_PORT. That machine may
+# reach the Internet, the host and your network: isolation is then only as strong as that
+# machine. Use a dedicated, disposable one. See docs/DESIGN.md, section 7.5.
+OUTER_BRIDGE_ENABLED="no"       # keep "no" here, turn it on in a project file
+OUTER_BRIDGE_TARGET_IP=""        # IPv4 address of your machine, no host names
+OUTER_BRIDGE_TARGET_PORT=22
+OUTER_BRIDGE_LISTEN_PORT=2222    # 1024 or higher, so the bridge needs no capabilities
+
 # Hosts every project proxy allows. Exact names only, no wildcards.
 BASE_DOMAINS=(
   api.anthropic.com
